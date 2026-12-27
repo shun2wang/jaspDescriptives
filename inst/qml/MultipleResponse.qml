@@ -26,7 +26,7 @@ Form
 {
 	id: form
 
-	info: qsTr("Multiple Response analyses survey questions for which respondents can select more than one answer (\"check all that apply\"). Variables are assigned to one or more named variable sets. Variable sets are coded either as Dichotomous (a counted value indicates a selected response, for example 1 = selected and 0 = not selected) or as Categories (several variables record the response codes of a respondent). Frequencies and crosstabulations follow the SPSS multiple response procedures.")
+	info: qsTr("Multiple Response analyses survey questions for which respondents can select more than one answer (\"check all that apply\"). Variables are assigned to one or more named variable sets. Variable sets are coded as Dichotomous (a counted value indicates a selected response, for example 1 = selected and 0 = not selected), Categories (several variables record the response codes of a respondent), or Multi-valued variable (one variable contains all selected options separated by a delimiter). Frequencies and crosstabulations follow the SPSS multiple response procedures.")
 
 	columns: 1
 
@@ -112,6 +112,36 @@ Form
 					}
 				}
 			}
+
+			RadioButton
+			{
+				value: "multivalued"
+				label: qsTr("Multi-valued variable")
+				info:  qsTr("Each variable stores all selected options in one value, with options separated by a delimiter.")
+
+				Group
+				{
+					columns: 1
+					info:    qsTr("Options for variables that contain several responses separated by a delimiter.")
+
+					TextField
+					{
+						name:         "separator"
+						label:        qsTr("Separator")
+						defaultValue: ";"
+						fieldWidth:   60
+						info:         qsTr("Character string separating the options within a variable, for example ';' or ','.")
+					}
+
+					CheckBox
+					{
+						name:    "emptyAsMissing"
+						label:   qsTr("Treat empty values as missing")
+						checked: true
+						info:    qsTr("Treat a missing value or a value containing only separators as a missing case. Clear this if an empty response means that no option was selected.")
+					}
+				}
+			}
 		}
 	}
 
@@ -180,11 +210,13 @@ Form
 
 	Section
 	{
-		title: qsTr("Frequencies")
-		info:  qsTr("Frequency tables for the variable sets, including a case summary.")
+		title:   qsTr("Frequencies")
+		columns: 1
+		info:    qsTr("Frequency tables for the variable sets, including a case summary.")
 
 		CheckBox
 		{
+			id:      frequencies
 			name:    "frequencies"
 			label:   qsTr("Frequency tables")
 			checked: true
@@ -213,6 +245,62 @@ Form
 				label:   qsTr("Total")
 				checked: true
 				info:    qsTr("Show the Total row in frequency tables and the Total row and column in crosstabulations.")
+			}
+
+			DropDown
+			{
+				name:              "freqOrder"
+				label:             qsTr("Sorting")
+				indexDefaultValue: 0
+				info:              qsTr("Sort the options in the frequency table and plot by their counts.")
+				values: [
+					{ label: qsTr("None"),       value: "none"       },
+					{ label: qsTr("Decreasing"), value: "decreasing" },
+					{ label: qsTr("Increasing"), value: "increasing" }
+				]
+			}
+		}
+
+		Group
+		{
+			title:   qsTr("Frequency Plot")
+			columns: 1
+			enabled: frequencies.checked
+			info:    qsTr("Bar plots showing the frequencies of the variable sets.")
+
+			CheckBox
+			{
+				name:    "freqPlot"
+				label:   qsTr("Frequency plot")
+				columns: 1
+				info:    qsTr("Show a bar plot for every variable set.")
+
+				DropDown
+				{
+					name:              "freqPlotYAxis"
+					label:             qsTr("Values")
+					indexDefaultValue: 2
+					info:              qsTr("What the bars show.")
+					values: [
+						{ label: qsTr("Counts"),              value: "counts"    },
+						{ label: qsTr("Percent of Responses"), value: "responses" },
+						{ label: qsTr("Percent of Cases"),     value: "cases"     }
+					]
+				}
+
+				CheckBox
+				{
+					name:  "freqPlotHorizontal"
+					label: qsTr("Horizontal plot")
+					info:  qsTr("Draw the bars horizontally.")
+				}
+
+				CheckBox
+				{
+					name:  "freqPlotLabels"
+					label: qsTr("Value labels")
+					info:  qsTr("Show the count or percentage at the end of each bar.")
+				}
 			}
 		}
 	}
@@ -371,6 +459,19 @@ Form
 					label: qsTr("Total percentages")
 					info:  qsTr("Cell count as a percentage of the table total.")
 				}
+
+				DropDown
+				{
+					name:              "crosstabOrder"
+					label:             qsTr("Sorting")
+					indexDefaultValue: 0
+					info:              qsTr("Sort the row options in the crosstabulation and plot by their total counts.")
+					values: [
+						{ label: qsTr("None"),       value: "none"       },
+						{ label: qsTr("Decreasing"), value: "decreasing" },
+						{ label: qsTr("Increasing"), value: "increasing" }
+					]
+				}
 			}
 
 			RadioButtonGroup
@@ -404,6 +505,82 @@ Form
 				label:   qsTr("Match variables across variable sets")
 				visible: setCoding.value === "category"
 				info:    qsTr("Pair the first variable of the row variable set with the first variable of the column variable set, the second with the second, and so on. This is only available when both dimensions are variable sets coded as categories; percentages and totals are then based on responses.")
+			}
+
+			Group
+			{
+				title:   qsTr("Crosstabulation Plot")
+				columns: 1
+				info:    qsTr("Bar plots showing the values of the crosstabulations.")
+
+				CheckBox
+				{
+					name:    "crosstabPlot"
+					label:   qsTr("Crosstabulation plot")
+					columns: 1
+					info:    qsTr("Show a bar plot for every crosstabulation.")
+
+					DropDown
+					{
+						name:              "crosstabPlotValues"
+						label:             qsTr("Values")
+						indexDefaultValue: 0
+						info:              qsTr("What the bars show.")
+						values: [
+							{ label: qsTr("Counts"),                value: "counts"    },
+							{ label: qsTr("Percent of Cases"),      value: "cases"     },
+							{ label: qsTr("Percent of Responses"),  value: "responses" },
+							{ label: qsTr("Percent by Row"),        value: "rows"      }
+						]
+					}
+
+					DropDown
+					{
+						name:              "crosstabPlotXAxis"
+						label:             qsTr("X-axis")
+						indexDefaultValue: 0
+						info:              qsTr("Whether the columns or the rows of the crosstabulation are placed on the x-axis.")
+						values: [
+							{ label: qsTr("Columns"), value: "columns" },
+							{ label: qsTr("Rows"),    value: "rows"    }
+						]
+					}
+
+					DropDown
+					{
+						id:                crosstabPlotBars
+						name:              "crosstabPlotBars"
+						label:             qsTr("Bar type")
+						indexDefaultValue: 0
+						info:              qsTr("Group the bars side by side or stack them.")
+						values: [
+							{ label: qsTr("Grouped"), value: "grouped" },
+							{ label: qsTr("Stacked"), value: "stacked" }
+						]
+					}
+
+					CheckBox
+					{
+						name:    "crosstabPlotReverseStack"
+						label:   qsTr("Reverse stacking order")
+						visible: crosstabPlotBars.currentValue === "stacked"
+						info:    qsTr("Reverse the order of the stacked bars.")
+					}
+
+					CheckBox
+					{
+						name:  "crosstabPlotHorizontal"
+						label: qsTr("Horizontal plot")
+						info:  qsTr("Draw the bars horizontally.")
+					}
+
+					CheckBox
+					{
+						name:  "crosstabPlotLabels"
+						label: qsTr("Value labels")
+						info:  qsTr("Show the count or percentage on each bar.")
+					}
+				}
 			}
 		}
 	}

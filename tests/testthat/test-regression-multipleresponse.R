@@ -225,6 +225,7 @@ test_that("crosstabs of two category sets can match variables across sets", {
 
   options$crosstabMatchVariables <- TRUE
   options$crosstabBase <- "cases"
+  options$crosstabOrder <- "decreasing"
   resultsMatched <- jaspTools::runAnalysis("MultipleResponse", data, options, view = FALSE, quiet = TRUE)
   expect_identical(resultsMatched$status, "complete")
   tableMatched <- mrCrosstabTable(resultsMatched)
@@ -319,6 +320,179 @@ test_that("dichotomous counted values match original numbers behind value labels
   expect_equal(jaspDescriptives:::.mrIsCounted(labels, "1", raw), c(FALSE, TRUE, FALSE, TRUE))
   expect_equal(jaspDescriptives:::.mrIsCounted(labels, "Selected"), c(FALSE, TRUE, FALSE, TRUE))
   expect_equal(jaspDescriptives:::.mrIsCounted(labels, "0", raw), c(TRUE, FALSE, TRUE, FALSE))
+})
+
+mrCreditCardData <- function() {
+  data.frame(
+    `Credit Cards` = c(
+      "VISA", "Mastercard;VISA;Diners Club", NA, "Mastercard;VISA;Diners Club",
+      "Mastercard;VISA", "Mastercard;Amex", "VISA", "Mastercard;VISA",
+      "Mastercard;Amex;Diners Club", "VISA;Diners Club", "VISA",
+      "Mastercard;Amex;Diners Club", "Mastercard;VISA", "VISA",
+      "Mastercard;Amex", "Mastercard;VISA;Diners Club", "VISA", "Amex;VISA"
+    ),
+    Mastercard = c(0, 1, NA, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 0, 0),
+    Amex = c(0, 0, NA, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1),
+    VISA = c(1, 1, NA, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 1),
+    `Diners Club` = c(0, 1, NA, 1, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 1, 0, 0),
+    Age = factor(
+      c(
+        "Young Adult", "Adult", "Adult", "Young Adult", "Senior", "Young Adult",
+        "Adult", "Senior", "Adult", "Adult", "Senior", "Adult", "Adult",
+        "Young Adult", "Senior", "Senior", "Adult", "Senior"
+      ),
+      levels = c("Young Adult", "Adult", "Senior")
+    ),
+    check.names = FALSE
+  )
+}
+
+mrPlotObjects <- function(results) {
+  lapply(results$state$figures, function(figure) figure$obj)
+}
+
+test_that("multi-valued variables reproduce dummy variable multiple response results", {
+  data <- mrCreditCardData()
+
+  multiOptions <- mrMakeOptions("Credit Cards", list("Set 1" = "Credit Cards"), coding = "multivalued")
+  multiOptions$separator <- ";"
+  multiOptions$emptyAsMissing <- TRUE
+  multiOptions$freqOrder <- "decreasing"
+  multiResults <- jaspTools::runAnalysis("MultipleResponse", data, multiOptions, view = FALSE, quiet = TRUE)
+  expect_identical(multiResults$status, "complete")
+
+  table <- mrFreqTable(multiResults)
+  expect_equal(unname(vapply(table[1:4], function(row) row[["response"]], character(1L))),
+               c("VISA", "Mastercard", "Diners Club", "Amex"))
+  expect_equal(unname(vapply(table[1:4], function(row) row[["n"]], integer(1L))), c(13L, 10L, 6L, 5L))
+  expect_equal(table[[5L]][["n"]], 34L)
+  expect_equal(unname(vapply(table[1:4], function(row) row[["pctResponse"]], numeric(1L))),
+               c(13, 10, 6, 5) / 34 * 100)
+  expect_equal(unname(vapply(table[1:4], function(row) row[["pctCase"]], numeric(1L))),
+               c(13, 10, 6, 5) / 17 * 100)
+  expect_equal(table[[5L]][["pctCase"]], 200)
+  summary <- mrFreqSummary(multiResults)[[1L]]
+  expect_equal(summary[["validN"]], 17)
+  expect_equal(summary[["missingN"]], 1)
+
+  dummyOptions <- mrMakeOptions(
+    c("Mastercard", "Amex", "VISA", "Diners Club"),
+    list("Set 1" = c("Mastercard", "Amex", "VISA", "Diners Club"))
+  )
+  dummyOptions$responseValue <- "1"
+  dummyOptions$freqOrder <- "decreasing"
+  dummyResults <- jaspTools::runAnalysis("MultipleResponse", data, dummyOptions, view = FALSE, quiet = TRUE)
+  expect_identical(dummyResults$status, "complete")
+  dummyTable <- mrFreqTable(dummyResults)
+  expect_equal(unname(vapply(dummyTable, function(row) row[["response"]], character(1L))),
+               unname(vapply(table, function(row) row[["response"]], character(1L))))
+  expect_equal(unname(vapply(dummyTable, function(row) row[["n"]], integer(1L))),
+               unname(vapply(table, function(row) row[["n"]], integer(1L))))
+
+  multiOptions$freqOrder <- "none"
+  multiOptions$crosstabs <- TRUE
+  multiOptions$crosstabRows <- "Set 1"
+  multiOptions$crosstabColumns <- "Age"
+  multiOptions$crosstabRowPct <- TRUE
+  multiOptions$crosstabColPct <- TRUE
+  multiOptions$crosstabTotalPct <- FALSE
+  multiOptions$crosstabBase <- "cases"
+  multiOptions$crosstabOrder <- "decreasing"
+  crossResults <- jaspTools::runAnalysis("MultipleResponse", data, multiOptions, view = FALSE, quiet = TRUE)
+  expect_identical(crossResults$status, "complete")
+  crossTable <- mrCrosstabTable(crossResults)
+  expect_equal(mrCrosstabValue(crossTable, "VISA", "Count", "col1"), 3L)
+  expect_equal(mrCrosstabValue(crossTable, "VISA", "Count", "col2"), 5L)
+  expect_equal(mrCrosstabValue(crossTable, "VISA", "Count", "col3"), 5L)
+  expect_equal(mrCrosstabValue(crossTable, "VISA", "Count", "rowTotal"), 13L)
+  expect_equal(mrCrosstabValue(crossTable, "VISA", "Row %", "col1"), 3 / 13 * 100)
+  expect_equal(mrCrosstabValue(crossTable, "VISA", "Column %", "col1"), 3 / 4 * 100)
+  expect_equal(mrCrosstabValue(crossTable, "Total", "Count", "col1"), 4L)
+  expect_equal(mrCrosstabValue(crossTable, "Total", "Count", "rowTotal"), 17L)
+
+  multiOptions$crosstabBase <- "responses"
+  responseCross <- jaspTools::runAnalysis("MultipleResponse", data, multiOptions, view = FALSE, quiet = TRUE)
+  responseTable <- mrCrosstabTable(responseCross)
+  expect_equal(mrCrosstabValue(responseTable, "VISA", "Column %", "col1"), 3 / 7 * 100)
+  expect_equal(mrCrosstabValue(responseTable, "VISA", "Column %", "rowTotal"), 13 / 34 * 100)
+})
+
+test_that("multi-valued variables handle empty responses and separator errors", {
+  data <- data.frame(resp = c("VISA", "Mastercard;VISA", NA, ";", "VISA"))
+  options <- mrMakeOptions("resp", list("Set 1" = "resp"), coding = "multivalued")
+  options$separator <- ";"
+  options$emptyAsMissing <- TRUE
+
+  results <- jaspTools::runAnalysis("MultipleResponse", data, options, view = FALSE, quiet = TRUE)
+  expect_identical(results$status, "complete")
+  table <- mrFreqTable(results)
+  expect_equal(unname(vapply(table[1:2], function(row) row[["n"]], integer(1L))), c(3L, 1L))
+  expect_equal(mrFreqSummary(results)[[1L]][["validN"]], 3)
+  expect_equal(table[[3L]][["pctCase"]], 4 / 3 * 100)
+
+  options$emptyAsMissing <- FALSE
+  resultsKeepEmpty <- jaspTools::runAnalysis("MultipleResponse", data, options, view = FALSE, quiet = TRUE)
+  expect_identical(resultsKeepEmpty$status, "complete")
+  tableKeepEmpty <- mrFreqTable(resultsKeepEmpty)
+  expect_equal(mrFreqSummary(resultsKeepEmpty)[[1L]][["validN"]], 4)
+  expect_equal(tableKeepEmpty[[1L]][["pctCase"]], 3 / 4 * 100)
+  expect_equal(tableKeepEmpty[[2L]][["pctCase"]], 1 / 4 * 100)
+
+  options$separator <- ""
+  invalid <- jaspTools::runAnalysis("MultipleResponse", data, options, view = FALSE, quiet = TRUE)
+  expect_identical(invalid$status, "validationError")
+  expect_match(invalid[["results"]][["errorMessage"]], "separator")
+})
+
+test_that("multiple response frequency and crosstabulation plots show the requested values", {
+  data <- mrCreditCardData()
+  options <- mrMakeOptions("Credit Cards", list("Set 1" = "Credit Cards"), coding = "multivalued")
+  options$separator <- ";"
+  options$freqOrder <- "decreasing"
+  options$freqPlot <- TRUE
+  options$freqPlotYAxis <- "cases"
+  options$freqPlotLabels <- TRUE
+  options$freqPlotHorizontal <- TRUE
+  options$crosstabs <- TRUE
+  options$crosstabRows <- "Set 1"
+  options$crosstabColumns <- "Age"
+  options$crosstabOrder <- "decreasing"
+  options$crosstabPlot <- TRUE
+  options$crosstabPlotValues <- "cases"
+  options$crosstabPlotXAxis <- "columns"
+  options$crosstabPlotBars <- "stacked"
+  options$crosstabPlotReverseStack <- TRUE
+  options$crosstabPlotLabels <- TRUE
+
+  results <- jaspTools::runAnalysis("MultipleResponse", data, options, view = FALSE, quiet = TRUE)
+  expect_identical(results$status, "complete")
+  expect_true("freqContainer_freqPlot_1" %in% names(results$results$freqContainer$collection))
+  expect_true("crosstabContainer_crosstabPlot_1" %in% names(results$results$crosstabContainer$collection))
+  expect_length(mrPlotObjects(results), 2L)
+
+  figures <- mrPlotObjects(results)
+  freqPlot <- Filter(function(plot) all(c("Option", "Value") %in% names(plot$data)), figures)[[1L]]
+  expect_equal(as.character(freqPlot$data$Option), c("VISA", "Mastercard", "Diners Club", "Amex"))
+  expect_equal(freqPlot$data$Value, c(13, 10, 6, 5) / 17 * 100)
+
+  crosstabPlot <- Filter(function(plot) all(c("Row", "Column", "Value") %in% names(plot$data)), figures)[[1L]]
+  expect_equal(as.character(levels(crosstabPlot$data$Row)),
+               c("VISA", "Mastercard", "Diners Club", "Amex"))
+  visaYoung <- crosstabPlot$data[
+    crosstabPlot$data$Row == "VISA" & crosstabPlot$data$Column == "Young Adult", "Value"
+  ]
+  expect_equal(visaYoung, 75)
+
+  options$crosstabPlotValues <- "responses"
+  responsePlot <- jaspTools::runAnalysis("MultipleResponse", data, options, view = FALSE, quiet = TRUE)
+  responseFigures <- mrPlotObjects(responsePlot)
+  responseCross <- Filter(
+    function(plot) all(c("Row", "Column", "Value") %in% names(plot$data)), responseFigures
+  )[[1L]]
+  visaYoungResponses <- responseCross$data[
+    responseCross$data$Row == "VISA" & responseCross$data$Column == "Young Adult", "Value"
+  ]
+  expect_equal(visaYoungResponses, 3 / 7 * 100)
 })
 
 test_that("empty crosstab percentage cells are empty strings", {

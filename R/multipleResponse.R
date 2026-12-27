@@ -36,7 +36,8 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
 # Options that define the variable sets themselves
 .MR_SET_DEPS <- c(
   "multipleResponseVariables", "setCoding", "responseValue",
-  "categoryMin", "categoryMax", "nameResponseGroups", "assignGroupVariables"
+  "categoryMin", "categoryMax", "separator", "emptyAsMissing",
+  "nameResponseGroups", "assignGroupVariables"
 )
 
 .MR_MISSING_DEPS <- c("excludeListwiseDichotomies", "excludeListwiseCategories")
@@ -57,6 +58,57 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
   }
 
   as.character(x)[1L]
+}
+
+.mrOrderIndices <- function(counts, order) {
+
+  counts <- as.numeric(counts)
+  n      <- length(counts)
+  order  <- .mrOptionValue(order)
+
+  if (n <= 1L || order == "none")
+    return(seq_len(n))
+  if (order == "decreasing")
+    return(order(-counts, seq_len(n)))
+  if (order == "increasing")
+    return(order(counts, seq_len(n)))
+
+  seq_len(n)
+}
+
+.mrOrderItem <- function(item, order, counts = item$counts) {
+
+  idx <- .mrOrderIndices(counts, order)
+  if (length(idx) == 0L || identical(idx, seq_len(length(idx))))
+    return(item)
+
+  map <- integer(length(idx))
+  map[idx] <- seq_along(idx)
+
+  newItem <- item
+  newItem$labels <- item$labels[idx]
+  if (!is.null(item$counts) && length(item$counts) == length(idx))
+    newItem$counts <- item$counts[idx]
+  if (!is.null(item$countMat) && ncol(item$countMat) == length(idx))
+    newItem$countMat <- item$countMat[, idx, drop = FALSE]
+  if (!is.null(item$presenceMat) && ncol(item$presenceMat) == length(idx))
+    newItem$presenceMat <- item$presenceMat[, idx, drop = FALSE]
+
+  if (!is.null(item$slotIndices)) {
+    slots <- item$slotIndices
+    oldSlots <- slots[!is.na(slots)]
+    if (length(oldSlots) > 0L && max(oldSlots) <= length(idx))
+      slots[!is.na(slots)] <- map[oldSlots]
+    newItem$slotIndices <- slots
+  }
+
+  if (!is.null(item$codes)) {
+    codes <- item$codes
+    codes[!is.na(codes)] <- map[codes[!is.na(codes)]]
+    newItem$codes <- codes
+  }
+
+  newItem
 }
 
 .mrListValues <- function(x) {
@@ -238,17 +290,26 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
 
   setCoding <- options[["setCoding"]]
 
+  countedValue <- NULL
+  range        <- NULL
+  separator    <- NULL
+  emptyAsMissing <- TRUE
+
   if (setCoding == "dichotomous") {
     countedValue <- trimws(as.character(options[["responseValue"]]))
     if (!nzchar(countedValue))
       .quitAnalysis(gettext("Enter the value that indicates a selected response."))
-    range <- NULL
+  } else if (setCoding == "category") {
+    range <- .mrParseCategoryRange(options)
   } else {
-    countedValue <- NULL
-    range        <- .mrParseCategoryRange(options)
+    separator <- .mrOptionValue(options[["separator"]])
+    if (!nzchar(separator))
+      .quitAnalysis(gettext("Enter a separator for multi-valued responses."))
+    if (!is.null(options[["emptyAsMissing"]]))
+      emptyAsMissing <- isTRUE(as.logical(options[["emptyAsMissing"]]))
   }
 
-  rawNumerics <- .mrReadRawNumerics(dataset, options)
+  rawNumerics <- if (setCoding == "dichotomous") .mrReadRawNumerics(dataset, options) else NULL
 
   sets <- list()
   for (g in groups) {
@@ -262,7 +323,8 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
       next
 
     set <- .mrBuildSet(
-      dataset, options, vars, g$name, g$label, setCoding, countedValue, range, rawNumerics
+      dataset, options, vars, g$name, g$label, setCoding, countedValue, range, rawNumerics,
+      separator = separator, emptyAsMissing = emptyAsMissing
     )
     if (!is.null(set))
       sets[[length(sets) + 1L]] <- set
@@ -272,7 +334,7 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
 }
 
 .mrBuildSet <- function(dataset, options, vars, setName, setLabel, setCoding, countedValue, range,
-                        rawNumerics = NULL) {
+                        rawNumerics = NULL, separator = NULL, emptyAsMissing = TRUE) {
 
   subData <- dataset[, vars, drop = FALSE]
   n       <- nrow(subData)
@@ -282,8 +344,10 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
 
   if (setCoding == "dichotomous")
     .mrBuildDichotomousSet(subData, options, vars, setName, setLabel, countedValue, rawNumerics)
-  else
+  else if (setCoding == "category")
     .mrBuildCategorySet(subData, options, vars, setName, setLabel, range)
+  else
+    .mrBuildDelimitedSet(subData, options, vars, setName, setLabel, separator, emptyAsMissing)
 }
 
 .mrIsCounted <- function(column, countedValue, rawColumn = NULL) {
@@ -501,6 +565,79 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
   )
 }
 
+.mrBuildDelimitedSet <- function(subData, options, vars, setName, setLabel, separator,
+                                 emptyAsMissing = TRUE) {
+
+  n <- nrow(subData)
+
+  cellTokens <- vector("list", length(vars))
+  cellValid  <- matrix(FALSE, nrow = n, ncol = length(vars))
+
+  for (i in seq_along(vars)) {
+    values <- as.character(subData[[vars[i]]])
+    tokens <- lapply(values, function(value) {
+      if (is.na(value))
+        return(character(0L))
+      parts <- trimws(strsplit(value, split = separator, fixed = TRUE)[[1L]])
+      parts[!is.na(parts) & nzchar(parts)]
+    })
+    cellTokens[[i]] <- tokens
+
+    valid <- !is.na(values)
+    if (emptyAsMissing)
+      valid <- valid & lengths(tokens) > 0L
+    cellValid[, i] <- valid
+  }
+
+  rowTokens <- lapply(seq_len(n), function(row) {
+    unique(unlist(lapply(cellTokens, function(tokens) tokens[[row]]), use.names = FALSE))
+  })
+
+  labels <- unique(unlist(lapply(seq_along(vars), function(i) {
+    unlist(cellTokens[[i]][cellValid[, i]], use.names = FALSE)
+  }), use.names = FALSE))
+
+  countMat <- matrix(0L, nrow = n, ncol = length(labels))
+  if (length(labels) > 0L) {
+    for (k in seq_along(labels))
+      countMat[, k] <- as.integer(vapply(
+        rowTokens, function(tokens) labels[k] %in% tokens, logical(1L)
+      ))
+  }
+  presenceMat <- countMat > 0L
+
+  caseValid <- rowSums(cellValid) > 0L
+  nCases    <- sum(caseValid)
+  counts    <- if (nCases > 0L) {
+    colSums(countMat[caseValid, , drop = FALSE])
+  } else {
+    rep(0L, length(labels))
+  }
+
+  warnings <- character(0L)
+  if (length(labels) == 0L)
+    warnings <- c(warnings, gettextf(
+      "No valid response values were found for variable set '%s'.", setLabel
+    ))
+
+  list(
+    name        = setName,
+    label       = setLabel,
+    type        = "multivalued",
+    vars        = vars,
+    labels      = labels,
+    counts      = as.integer(counts),
+    countMat    = countMat,
+    presenceMat = presenceMat,
+    caseValid   = caseValid,
+    slotIndices = NULL,
+    nCases      = as.integer(nCases),
+    nMissing    = as.integer(n - nCases),
+    nResponses  = as.integer(sum(counts)),
+    warnings    = warnings
+  )
+}
+
 .mrCategoryLabels <- function(subData) {
 
   observed <- unique(unlist(lapply(subData, function(column) {
@@ -591,7 +728,8 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
   if (is.null(jaspResults[["freqContainer"]])) {
     container <- createJaspContainer(gettext("Multiple Response Frequencies"))
     container$dependOn(c(
-      "frequencies", "freqResponsePct", "freqCasePct", "freqTotal",
+      "frequencies", "freqResponsePct", "freqCasePct", "freqTotal", "freqOrder",
+      "freqPlot", "freqPlotYAxis", "freqPlotHorizontal", "freqPlotLabels",
       .MR_SET_DEPS, .MR_MISSING_DEPS
     ))
     container$position <- 1L
@@ -609,12 +747,127 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
   }
 
   for (i in seq_along(sets)) {
+    set <- .mrOrderItem(sets[[i]], options[["freqOrder"]])
+
     key <- paste0("freqTable_", i)
-    if (is.null(container[[key]]))
-      container[[key]] <- .mrCreateFrequencyTable(sets[[i]], options)
+    if (is.null(container[[key]])) {
+      table <- .mrCreateFrequencyTable(set, options)
+      table$position <- 2L * i
+      container[[key]] <- table
+    }
+
+    if (isTRUE(as.logical(options[["freqPlot"]]))) {
+      plotKey <- paste0("freqPlot_", i)
+      if (is.null(container[[plotKey]])) {
+        plot <- .mrCreateFrequencyPlot(set, options)
+        plot$position <- 2L * i + 1L
+        container[[plotKey]] <- plot
+      }
+    }
   }
 
   invisible(NULL)
+}
+
+.mrCreateFrequencyPlot <- function(set, options) {
+
+  width  <- if (is.null(options[["plotWidth"]])) 480 else as.numeric(options[["plotWidth"]])
+  height <- if (is.null(options[["plotHeight"]])) 320 else as.numeric(options[["plotHeight"]])
+  plot <- createJaspPlot(title = gettextf("Frequency Plot: %s", set$label), width = width, height = height)
+
+  plotOut <- try(.mrFrequencyPlotObject(set, options))
+  if (jaspBase::isTryError(plotOut)) {
+    plot$setError(jaspBase::.extractErrorMessage(plotOut))
+    return(plot)
+  }
+
+  plot$plotObject <- plotOut
+  plot
+}
+
+.mrFrequencyPlotObject <- function(set, options) {
+
+  yAxis <- .mrOptionValue(options[["freqPlotYAxis"]])
+  if (!yAxis %in% c("counts", "responses", "cases"))
+    yAxis <- "cases"
+
+  counts <- as.numeric(set$counts)
+  if (yAxis == "responses") {
+    values <- if (set$nResponses > 0L) counts / set$nResponses * 100 else rep(NA_real_, length(counts))
+    yLabel <- gettext("Percent of Responses")
+    isPct  <- TRUE
+  } else if (yAxis == "cases") {
+    values <- if (set$nCases > 0L) counts / set$nCases * 100 else rep(NA_real_, length(counts))
+    yLabel <- gettext("Percent of Cases")
+    isPct  <- TRUE
+  } else {
+    values <- counts
+    yLabel <- gettext("Counts")
+    isPct  <- FALSE
+  }
+
+  if (length(values) == 0L || all(is.na(values)))
+    return(.mrEmptyPlot())
+
+  showLabels <- isTRUE(as.logical(options[["freqPlotLabels"]]))
+  horizontal <- isTRUE(as.logical(options[["freqPlotHorizontal"]]))
+
+  labels <- if (isPct) {
+    ifelse(values == 0 | is.na(values), "", paste0(formatC(values, format = "f", digits = 1), "%"))
+  } else {
+    ifelse(values == 0 | is.na(values), "", format(round(values), nmax = 10))
+  }
+
+  plotData <- data.frame(
+    Option = factor(as.character(set$labels), levels = as.character(set$labels)),
+    Value  = values,
+    Label  = labels
+  )
+
+  plotObj <- ggplot2::ggplot(plotData, ggplot2::aes(x = Option, y = Value, fill = Option)) +
+    ggplot2::geom_col(width = 0.72) +
+    ggplot2::guides(fill = "none") +
+    jaspGraphs::scale_JASPfill_discrete() +
+    ggplot2::labs(x = "", y = yLabel)
+
+  if (showLabels) {
+    plotObj <- plotObj + ggplot2::geom_text(
+      ggplot2::aes(label = Label),
+      vjust = if (horizontal) 0.5 else -0.5,
+      hjust = if (horizontal) -0.1 else 0.5,
+      size  = 3.2
+    )
+  }
+
+  plotObj <- plotObj + .mrContinuousAxis(yLabel = yLabel, isPct = isPct, addSpace = showLabels)
+
+  if (horizontal)
+    plotObj <- plotObj + ggplot2::coord_flip()
+
+  plotObj +
+    jaspGraphs::geom_rangeframe() +
+    jaspGraphs::themeJaspRaw()
+}
+
+.mrContinuousAxis <- function(yLabel, isPct, addSpace = FALSE) {
+
+  expand <- if (addSpace) ggplot2::expansion(mult = c(0, 0.12)) else ggplot2::expansion(mult = c(0, 0.05))
+  if (isPct) {
+    ggplot2::scale_y_continuous(
+      name     = yLabel,
+      labels   = function(x) paste0(format(x, trim = TRUE), "%"),
+      expand   = expand
+    )
+  } else {
+    ggplot2::scale_y_continuous(name = yLabel, expand = expand)
+  }
+}
+
+.mrEmptyPlot <- function() {
+
+  ggplot2::ggplot() +
+    ggplot2::annotate("text", x = 0, y = 0, label = gettext("No valid responses"), size = 4) +
+    ggplot2::theme_void()
 }
 
 .mrAddCaseSummaryColumns <- function(table) {
@@ -664,7 +917,11 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
   })
   table$addRows(rows)
 
-  if (options[["setCoding"]] == "dichotomous") {
+  if (options[["setCoding"]] == "multivalued") {
+    table$addFootnote(gettext(
+      "A case is missing for a multi-valued variable set if none of its variables contains a valid response."
+    ))
+  } else if (options[["setCoding"]] == "dichotomous") {
     if (options[["excludeListwiseDichotomies"]]) {
       table$addFootnote(gettext(
         "Cases with a missing value on any variable of a multiple dichotomy set are excluded from that multiple dichotomy set."
@@ -738,6 +995,13 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
   if (set$type == "dichotomous") {
     countedValue <- trimws(as.character(options[["responseValue"]]))
     table$addFootnote(gettextf("Dichotomy group tabulated at value %s.", countedValue))
+  } else if (set$type == "multivalued") {
+    separator <- .mrOptionValue(options[["separator"]])
+    table$addFootnote(gettextf("Multi-valued responses were separated by '%s'.", separator))
+    if (isFALSE(as.logical(options[["emptyAsMissing"]])))
+      table$addFootnote(gettext("Empty responses were counted as cases with no selected values."))
+    else
+      table$addFootnote(gettext("Empty responses were treated as missing."))
   }
 
   table
@@ -754,7 +1018,10 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
     container$dependOn(c(
       "crosstabs", "crosstabRows", "crosstabColumns", "crosstabLayers",
       "crosstabRowPct", "crosstabColPct", "crosstabTotalPct", "crosstabBase",
-      "crosstabMatchVariables", "freqTotal", .MR_SET_DEPS, .MR_MISSING_DEPS
+      "crosstabMatchVariables", "crosstabOrder", "freqTotal",
+      "crosstabPlot", "crosstabPlotValues", "crosstabPlotXAxis", "crosstabPlotBars",
+      "crosstabPlotReverseStack", "crosstabPlotHorizontal", "crosstabPlotLabels",
+      .MR_SET_DEPS, .MR_MISSING_DEPS
     ))
     container$position <- 2L
     jaspResults[["crosstabContainer"]] <- container
@@ -856,7 +1123,11 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
   }, logical(1L)))
 
   if (anySet) {
-    if (options[["setCoding"]] == "dichotomous") {
+    if (options[["setCoding"]] == "multivalued") {
+      summaryTable$addFootnote(gettext(
+        "A case is missing for a multi-valued variable set if none of its variables contains a valid response."
+      ))
+    } else if (options[["setCoding"]] == "dichotomous") {
       if (options[["excludeListwiseDichotomies"]]) {
         summaryTable$addFootnote(gettext(
           "Cases with a missing value on any variable of a multiple dichotomy set are excluded from that multiple dichotomy set."
@@ -884,16 +1155,25 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
   tablePosition <- 2L
   for (i in seq_along(combinations)) {
     combination <- combinations[[i]]
+    tableValid <- combination$layerMask & combination$rowItem$caseValid & combination$colItem$caseValid
+    settings   <- .mrCrosstabSettings(options, combination)
+
+    countMat <- .mrCrosstabCounts(
+      combination$rowItem, combination$colItem, tableValid, settings$matching
+    )
+    combination$rowItem <- .mrOrderItem(
+      combination$rowItem, options[["crosstabOrder"]], counts = rowSums(countMat)
+    )
+
+    title <- gettextf(
+      "Crosstabulation: %1$s * %2$s",
+      combination$rowItem$label, combination$colItem$label
+    )
+    if (length(combination$layerLabels) > 0L)
+      title <- gettextf("%1$s (Layer: %2$s)", title, paste(combination$layerLabels, collapse = ", "))
+
     key <- paste0("crosstabTable_", i)
     if (is.null(container[[key]])) {
-      tableValid <- combination$layerMask & combination$rowItem$caseValid & combination$colItem$caseValid
-      title <- gettextf(
-        "Crosstabulation: %1$s * %2$s",
-        combination$rowItem$label, combination$colItem$label
-      )
-      if (length(combination$layerLabels) > 0L)
-        title <- gettextf("%1$s (Layer: %2$s)", title, paste(combination$layerLabels, collapse = ", "))
-      settings <- .mrCrosstabSettings(options, combination)
       table <- .mrCreateCrosstabTable(title, combination, settings, options, tableValid)
       table$position <- tablePosition
       container[[key]] <- table
@@ -901,9 +1181,184 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
       container[[key]]$position <- tablePosition
     }
     tablePosition <- tablePosition + 1L
+
+    if (isTRUE(as.logical(options[["crosstabPlot"]]))) {
+      plotKey <- paste0("crosstabPlot_", i)
+      if (is.null(container[[plotKey]])) {
+        plotTitle <- gettextf(
+          "Crosstabulation Plot: %1$s * %2$s",
+          combination$rowItem$label, combination$colItem$label
+        )
+        if (length(combination$layerLabels) > 0L)
+          plotTitle <- gettextf(
+            "%1$s (Layer: %2$s)", plotTitle, paste(combination$layerLabels, collapse = ", ")
+          )
+        plot <- .mrCreateCrosstabPlot(plotTitle, combination, settings, options, tableValid)
+        plot$position <- tablePosition
+        container[[plotKey]] <- plot
+      }
+      tablePosition <- tablePosition + 1L
+    }
   }
 
   invisible(NULL)
+}
+
+.mrCreateCrosstabPlot <- function(title, config, settings, options, tableValid) {
+
+  width  <- if (is.null(options[["plotWidth"]])) 480 else as.numeric(options[["plotWidth"]])
+  height <- if (is.null(options[["plotHeight"]])) 320 else as.numeric(options[["plotHeight"]])
+  plot <- createJaspPlot(title = title, width = width, height = height)
+
+  plotOut <- try(.mrCrosstabPlotObject(config, settings, options, tableValid))
+  if (jaspBase::isTryError(plotOut)) {
+    plot$setError(jaspBase::.extractErrorMessage(plotOut))
+    return(plot)
+  }
+
+  plot$plotObject <- plotOut
+  plot
+}
+
+.mrCrosstabPlotObject <- function(config, settings, options, tableValid) {
+
+  rowItem <- config$rowItem
+  colItem <- config$colItem
+  nRow    <- length(rowItem$labels)
+  nCol    <- length(colItem$labels)
+
+  countMat <- .mrCrosstabCounts(rowItem, colItem, tableValid, settings$matching)
+  plotValues <- .mrOptionValue(options[["crosstabPlotValues"]])
+  if (!plotValues %in% c("counts", "cases", "responses", "rows"))
+    plotValues <- "counts"
+
+  isPct <- plotValues != "counts"
+  if (plotValues == "counts") {
+    values <- countMat
+    yLabel <- gettext("Count")
+  } else if (plotValues == "cases") {
+    bases <- .mrMaskedColSums(colItem$presenceMat, tableValid)
+    values <- .mrPercentMatrix(countMat, bases, byRow = FALSE)
+    yLabel <- gettext("Percent of Cases")
+  } else if (plotValues == "responses") {
+    bases <- colSums(countMat)
+    values <- .mrPercentMatrix(countMat, bases, byRow = FALSE)
+    yLabel <- gettext("Percent of Responses")
+  } else {
+    bases <- rowSums(countMat)
+    values <- .mrPercentMatrix(countMat, bases, byRow = TRUE)
+    yLabel <- gettext("Percent by Row")
+  }
+
+  rowLabels <- as.character(rowItem$labels)
+  colLabels <- as.character(colItem$labels)
+  plotData <- data.frame(
+    Row    = factor(rep(rowLabels, times = nCol), levels = rowLabels),
+    Column = factor(rep(colLabels, each = nRow), levels = colLabels),
+    Value  = as.vector(values)
+  )
+  plotData <- plotData[!is.na(plotData$Value), , drop = FALSE]
+  if (nrow(plotData) == 0L)
+    return(.mrEmptyPlot())
+
+  xAxis <- .mrOptionValue(options[["crosstabPlotXAxis"]])
+  if (!xAxis %in% c("columns", "rows"))
+    xAxis <- "columns"
+  if (xAxis == "columns") {
+    plotData$X      <- plotData$Column
+    plotData$Group  <- plotData$Row
+    xLabel          <- colItem$label
+    fillLabel       <- rowItem$label
+  } else {
+    plotData$X      <- plotData$Row
+    plotData$Group  <- plotData$Column
+    xLabel          <- rowItem$label
+    fillLabel       <- colItem$label
+  }
+
+  if (isPct) {
+    plotData$Label <- ifelse(
+      plotData$Value == 0,
+      "",
+      paste0(formatC(plotData$Value, format = "f", digits = 1), "%")
+    )
+  } else {
+    plotData$Label <- ifelse(
+      plotData$Value == 0,
+      "",
+      format(round(plotData$Value), trim = TRUE, nmax = 10)
+    )
+  }
+
+  barType <- .mrOptionValue(options[["crosstabPlotBars"]])
+  stacked <- identical(barType, "stacked")
+  reverse <- stacked && isTRUE(as.logical(options[["crosstabPlotReverseStack"]]))
+  showLabels <- isTRUE(as.logical(options[["crosstabPlotLabels"]]))
+  horizontal <- isTRUE(as.logical(options[["crosstabPlotHorizontal"]]))
+
+  position <- if (stacked) {
+    ggplot2::position_stack(reverse = reverse)
+  } else {
+    ggplot2::position_dodge(width = 0.85)
+  }
+
+  plotObj <- ggplot2::ggplot(
+    plotData,
+    ggplot2::aes(x = X, y = Value, fill = Group)
+  ) +
+    ggplot2::geom_col(position = position, width = 0.75) +
+    jaspGraphs::scale_JASPfill_discrete() +
+    ggplot2::labs(x = xLabel, y = yLabel, fill = fillLabel)
+
+  if (showLabels) {
+    labelPosition <- if (stacked) {
+      ggplot2::position_stack(vjust = 0.5, reverse = reverse)
+    } else {
+      ggplot2::position_dodge(width = 0.85)
+    }
+    plotObj <- plotObj + ggplot2::geom_text(
+      ggplot2::aes(label = Label),
+      position = labelPosition,
+      vjust    = if (stacked || horizontal) 0.5 else -0.4,
+      hjust    = if (horizontal && !stacked) -0.1 else 0.5,
+      size     = 3.1
+    )
+  }
+
+  if (isPct) {
+    plotObj <- plotObj + ggplot2::scale_y_continuous(
+      name   = yLabel,
+      labels = function(x) paste0(format(x, trim = TRUE), "%"),
+      expand = ggplot2::expansion(mult = c(0, if (showLabels) 0.12 else 0.05))
+    )
+  } else {
+    plotObj <- plotObj + ggplot2::scale_y_continuous(
+      name   = yLabel,
+      expand = ggplot2::expansion(mult = c(0, if (showLabels) 0.12 else 0.05))
+    )
+  }
+
+  if (horizontal)
+    plotObj <- plotObj + ggplot2::coord_flip()
+
+  plotObj +
+    jaspGraphs::geom_rangeframe() +
+    jaspGraphs::themeJaspRaw(legend.position = "right")
+}
+
+.mrPercentMatrix <- function(countMat, bases, byRow = FALSE) {
+
+  out <- matrix(NA_real_, nrow = nrow(countMat), ncol = ncol(countMat))
+  if (byRow) {
+    for (i in seq_len(nrow(countMat)))
+      if (bases[i] > 0)
+        out[i, ] <- countMat[i, ] / bases[i] * 100
+  } else {
+    for (j in seq_len(ncol(countMat)))
+      if (bases[j] > 0)
+        out[, j] <- countMat[, j] / bases[j] * 100
+  }
+  out
 }
 
 .mrCreateCrosstabPlaceholder <- function(message) {
@@ -1103,7 +1558,9 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
           if (rowBase[i] > 0) countMat[i, j] / rowBase[i] * 100 else NA_real_, "number", "dp:1"
         )
       if (settings$showTotals)
-        pctRow$rowTotal <- .mrMixedRow(NA_real_, "number", "dp:1")
+        pctRow$rowTotal <- .mrMixedRow(
+          if (rowBase[i] > 0) 100 else NA_real_, "number", "dp:1"
+        )
       rows[[length(rows) + 1L]] <- pctRow
     }
 
@@ -1114,7 +1571,9 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
           if (colBase[j] > 0) countMat[i, j] / colBase[j] * 100 else NA_real_, "number", "dp:1"
         )
       if (settings$showTotals)
-        pctRow$rowTotal <- .mrMixedRow(NA_real_, "number", "dp:1")
+        pctRow$rowTotal <- .mrMixedRow(
+          if (grandBase > 0) rowBase[i] / grandBase * 100 else NA_real_, "number", "dp:1"
+        )
       rows[[length(rows) + 1L]] <- pctRow
     }
 
@@ -1125,7 +1584,9 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
           if (grandBase > 0) countMat[i, j] / grandBase * 100 else NA_real_, "number", "dp:1"
         )
       if (settings$showTotals)
-        pctRow$rowTotal <- .mrMixedRow(NA_real_, "number", "dp:1")
+        pctRow$rowTotal <- .mrMixedRow(
+          if (grandBase > 0) rowBase[i] / grandBase * 100 else NA_real_, "number", "dp:1"
+        )
       rows[[length(rows) + 1L]] <- pctRow
     }
   }
@@ -1143,6 +1604,13 @@ MultipleResponseInternal <- function(jaspResults, dataset, options) {
   if ((config$rowIsSet || config$colIsSet) && options[["setCoding"]] == "dichotomous") {
     countedValue <- trimws(as.character(options[["responseValue"]]))
     table$addFootnote(gettextf("Dichotomy group tabulated at value %s.", countedValue))
+  } else if ((config$rowIsSet || config$colIsSet) && options[["setCoding"]] == "multivalued") {
+    separator <- .mrOptionValue(options[["separator"]])
+    table$addFootnote(gettextf("Multi-valued responses were separated by '%s'.", separator))
+    if (isFALSE(as.logical(options[["emptyAsMissing"]])))
+      table$addFootnote(gettext("Empty responses were counted as cases with no selected values."))
+    else
+      table$addFootnote(gettext("Empty responses were treated as missing."))
   }
 
   if (settings$matching) {

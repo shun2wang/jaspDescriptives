@@ -16,7 +16,7 @@
 
 # jaspDescriptives (development version)
 
-* Added a Multiple Response analysis with dichotomous and multiple category variable sets, frequency tables with case summaries, and crosstabulations with grouping or layer variables.
+* Added a Multiple Response analysis with dichotomous, multiple category, and multi-valued variable sets, frequency tables and plots, sorting, and crosstabulations with plots, grouping or layer variables, and matching variables across category variable sets.
 * Fixed moving-average confidence bands in time-series autocorrelation plots to use only preceding positive lags. Showing zero lag no longer changes the bands at other lags.
 * Time Series Descriptives autocorrelation plots offer two missing-observation choices: exclude cases listwise (default) or use the longest complete segment. Listwise exclusion adds a note explaining that retained observations are treated as consecutive steps and internal gaps are ignored; the data and other outputs are unchanged.
 * Time Series Descriptives uses Time to order whole observations without adding rows for gaps. Unusable or ambiguous Time falls back to spreadsheet row order with a warning; numeric Time filters accept negative values and decimals.
